@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kubus ↔ Limas (perbaikan animasi)</title>
+  <style>
+    body { margin:0; overflow:hidden;
+      /* background gradient */
+      background: linear-gradient(135deg,#0f2027,#203a43,#2c5364);
+    }
+    canvas { display:block; }
+    /* small helper: instruction (optional) */
+    .hint {
+      position:fixed; left:16px; top:16px; color:#ddd;
+      font-family: Inter, system-ui, sans-serif; z-index:9999;
+      background: rgba(0,0,0,0.25); padding:8px 10px; border-radius:8px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Three.js (non-module) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script>
+  // ----- SCENE SETUP -----
+  const scene = new THREE.Scene();
+
+  const camera = new THREE.PerspectiveCamera( 75, window.innerWidth / window.innerHeight, 0.1, 1000 );
+  camera.position.set(0, 1.2, 4);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  // ----- LIGHTING -----
+  const ambient = new THREE.AmbientLight(0xffffff, 0.45);
+  scene.add(ambient);
+
+  const keyLight = new THREE.PointLight(0xffffff, 1.1);
+  keyLight.position.set(5, 6, 4);
+  scene.add(keyLight);
+
+  const rimLight = new THREE.PointLight(0xb0e0ff, 0.5);
+  rimLight.position.set(-5, -3, -4);
+  scene.add(rimLight);
+
+  // ----- GEOMETRIES & MATERIALS -----
+  const cubeGeom = new THREE.BoxGeometry(1.6,1.6,1.6, 2,2,2);
+  const pyramidGeom = new THREE.TetrahedronGeometry(1.55, 0); // tetra dengan detail 0 (piramid segitiga)
+
+  // material: MeshStandard untuk pencahayaan realistis; transparent untuk cross-fade
+  function makeMaterial(colorHex){
+    return new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.45,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false // penting untuk cross-fade yang rapi
+    });
+  }
+  const matCube = makeMaterial(0x00d6b3);
+  const matPyramid = makeMaterial(0xffae42);
+
+  // ----- MESHES -----
+  const meshCube = new THREE.Mesh(cubeGeom, matCube);
+  const meshPyr  = new THREE.Mesh(pyramidGeom, matPyramid);
+
+  // center both; ensure same origin
+  meshCube.position.set(0,0,0);
+  meshPyr.position.set(0,0,0);
+
+  // put both into a group so rotation applies equally
+  const group = new THREE.Group();
+  group.add(meshCube);
+  group.add(meshPyr);
+  scene.add(group);
+
+  // start state: show cube, hide pyramid (but keep it in scene for smooth crossfade)
+  meshCube.visible = true;
+  meshCube.scale.set(1,1,1);
+  meshCube.material.opacity = 1;
+
+  meshPyr.visible = false;
+  meshPyr.scale.set(0.2,0.2,0.2);
+  meshPyr.material.opacity = 0;
+
+  let isCube = true;      // current visible shape
+  let animating = false;  // prevent double-trigger
+
+  // ----- CONTROLS (klik kiri drag) -----
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.enableZoom = false;
+  controls.enablePan = false;
+
+  // ----- SCROLL MOMENTUM -----
+  let velocity = 0;
+  const scrollStrength = 0.06;
+  const friction = 0.93;
+  window.addEventListener('wheel', (e) => {
+    const d = Math.sign(e.deltaY);
+    velocity += d * scrollStrength;
+  }, { passive: true });
+
+  // ----- RAYCASTER for right-click on object -----
+  const raycaster = new THREE.Raycaster();
+  const mouse = new THREE.Vector2();
+
+  // helper: linear interpolation
+  const lerp = (a,b,t) => a + (b-a) * t;
+  const easeInOut = t => t<0.5 ? 2*t*t : -1 + (4-2*t)*t; // ease
+
+  // ----- TRANSITION: cross-fade + shrink/grow -----
+  function triggerShapeSwap(clientX, clientY){
+    if (animating) return;
+    // cast ray against currently visible mesh
+    mouse.x = (clientX / window.innerWidth) * 2 - 1;
+    mouse.y = -(clientY / window.innerHeight) * 2 + 1;
+    raycaster.setFromCamera(mouse, camera);
+
+    const activeMesh = isCube ? meshCube : meshPyr;
+    const intersects = raycaster.intersectObject(activeMesh, false);
+    if (intersects.length === 0) return; // not clicked the object
+
+    animating = true;
+
+    // prepare incoming/outgoing
+    const outgoing = isCube ? meshCube : meshPyr;
+    const incoming = isCube ? meshPyr : meshCube;
+
+    // make sure incoming visible and start small/invisible
+    incoming.visible = true;
+    incoming.scale.set(0.2,0.2,0.2);
+    incoming.material.opacity = 0;
+
+    const duration = 650; // ms
+    const start = performance.now();
+
+    function step(now){
+      const tRaw = Math.min(1, (now - start) / duration);
+      const t = easeInOut(tRaw);
+
+      // outgoing: scale 1 -> 0.2, opacity 1 -> 0
+      const outScale = lerp(1, 0.2, t);
+      const outOpacity = lerp(1, 0, t);
+      outgoing.scale.set(outScale, outScale, outScale);
+      outgoing.material.opacity = outOpacity;
+
+      // incoming: scale 0.2 -> 1, opacity 0 -> 1
+      const inScale = lerp(0.2, 1, t);
+      const inOpacity = lerp(0, 1, t);
+      incoming.scale.set(inScale, inScale, inScale);
+      incoming.material.opacity = inOpacity;
+
+      // keep rotations in sync by copying group's rotation (they share group)
+      // continue animating until done
+      if (tRaw < 1) {
+        requestAnimationFrame(step);
+      } else {
+        // finalize states
+        outgoing.visible = false;
+        outgoing.scale.set(1,1,1);
+        outgoing.material.opacity = 1;
+
+        incoming.visible = true;
+        incoming.scale.set(1,1,1);
+        incoming.material.opacity = 1;
+
+        isCube = !isCube;
+        animating = false;
+      }
+    }
+    requestAnimationFrame(step);
+  }
+
+  // right-click listener (contextmenu)
+  window.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault(); // suppress default menu
+    triggerShapeSwap(ev.clientX, ev.clientY);
+  });
+
+  // ----- RENDER LOOP -----
+  function animate(){
+    requestAnimationFrame(animate);
+
+    // apply momentum to group's rotation (so both meshes rotate together)
+    group.rotation.y += velocity;
+    velocity *= friction;
+
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  // ----- RESIZE -----
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+  </script>
+</body>
+</html>
